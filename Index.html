@@ -1,0 +1,638 @@
+```react
+import React, { useState, useEffect } from 'react';
+import { Settings, Upload, Image as ImageIcon, X, Play, CheckCircle2, AlertTriangle, ShieldAlert, BarChart3, TrendingUp, CloudCog, Loader2, DollarSign } from 'lucide-react';
+
+// --- FIREBASE IMPORTS ---
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, doc, setDoc, onSnapshot } from 'firebase/firestore';
+
+// --- FIREBASE INITIALIZATION ---
+const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+const app = Object.keys(firebaseConfig).length > 0 ? initializeApp(firebaseConfig) : null;
+const auth = app ? getAuth(app) : null;
+const db = app ? getFirestore(app) : null;
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'crypto-fx-pro-app';
+
+// --- CONFIGURATION & DATA ---
+const MODES = {
+  'Scalping': ['M5', 'M15', '1H'],
+  'Swing': ['M15', 'M30', '1H'],
+  'Intraday': ['M30', '1H', '4H']
+};
+
+const ANALYSIS_TYPES = ['Agresif', 'Balance', 'Standar'];
+
+const ANALYSIS_METHODS = [
+  'Price Action', 'SMC', 'ICT', 'Wyckoff', 'Supply Demand', 
+  'Order Block', 'Fair Value Gap', 'Liquidity Sweep', 'Stop Hunt', 
+  'Breakout Retest', 'Trend Following', 'Scalping Momentum', 'Fibonacci'
+];
+
+const DEFAULT_SETTINGS = {
+  mode: 'Scalping',
+  analysisType: 'Balance',
+  methods: ['Price Action', 'SMC', 'Order Block']
+};
+
+const CHART_PATTERNS = `
+Bullish: Bullish Flag, Bullish Pennant, Ascending Triangle, Falling Wedge, Double Bottom, Triple Bottom, Inverse Head and Shoulders, Cup and Handle, Rounding Bottom, Rectangle Breakout Bullish, Symmetrical Triangle Breakout Up, Channel Breakout Up, Higher High - Higher Low Structure, Break of Structure Bullish, Change of Character Bullish, Bullish Continuation Pattern, Bullish Reversal Pattern, Accumulation Pattern, Demand Zone Bounce, Support Breakout Retest.
+Bearish: Bearish Flag, Bearish Pennant, Descending Triangle, Rising Wedge, Double Top, Triple Top, Head and Shoulders, Inverted Cup and Handle, Rounding Top, Rectangle Breakout Bearish, Symmetrical Triangle Breakout Down, Channel Breakout Down, Lower High - Lower Low Structure, Break of Structure Bearish, Change of Character Bearish, Bearish Continuation Pattern, Bearish Reversal Pattern, Distribution Pattern, Supply Zone Rejection, Resistance Breakdown Retest.
+Sideways: Rectangle Range, Horizontal Channel, Symmetrical Triangle, Consolidation Zone, Accumulation Range, Distribution Range, Sideways Box, Range Bound Market, Equal High - Equal Low, Flat Support and Resistance, Inside Bar Range, Compression Pattern, Low Volatility Range, Choppy Market Structure, Balance Area, Neutral Triangle, Wedge Before Breakout, Pennant Before Breakout, No Trend Structure, Liquidity Build-Up Range.
+Triangle tambahan: Symmetrical Triangle, Ascending Triangle, Descending Triangle, Broadening Formation Ascending, Broadening Formation Descending, Symmetrical Broadening.
+Channel & Wedge: Uptrend Channel, Downtrend Channel, Ranging Channel, Contracting Triangle, Expanding Triangle, Rising Wedge, Falling Wedge.
+Harmonic: Gartley, Bat, Butterfly, Crab, Deep Crab, Cypher, Shark, Nenstar, Navarro 200, Three Drives, Leonardo.
+`;
+
+const CANDLE_TYPES = `
+Bullish: Hammer Bullish, Inverted Hammer Bullish, Dragonfly Doji Bullish, Bullish Engulfing, Piercing Pattern Bullish, Morning Star Bullish, Morning Doji Star Bullish, Three White Soldiers Bullish, Tweezer Bottom Bullish, Harami Bullish, Harami Cross Bullish, Kicking Bullish, Abandoned Baby Bullish, Tri Star Bullish, Marubozu White Bullish, Rising Window Bullish, Upside Tasuki Gap Bullish, Falling Three Methods Bullish, Long Lower Shadow Bullish, Doji Star Bullish.
+Bearish: Shooting Star Bearish, Hanging Man Bearish, Gravestone Doji Bearish, Bearish Engulfing, Dark Cloud Cover Bearish, Evening Star Bearish, Evening Doji Star Bearish, Three Black Crows Bearish, Tweezer Top Bearish, Harami Bearish, Harami Cross Bearish, Kicking Bearish, Abandoned Baby Bearish, Tri Star Bearish, Marubozu Black Bearish, Falling Window Bearish, Downside Tasuki Gap Bearish, Falling Three Methods Bearish, Long Upper Shadow Bearish, Doji Star Bearish.
+Sideways: Doji, Spinning Top White, Spinning Top Black, Long Legged Doji, High Wave Candle, Inside Bar, Small Body Candle, Neutral Harami, Multiple Doji, Candle Compression, Equal Body Candles, Narrow Range Candle, Indecision Candle, Small Wick Balance Candle, Sideways Doji Cluster.
+`;
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const [isCloudSyncing, setIsCloudSyncing] = useState(true);
+  
+  const [pair, setPair] = useState('XAUUSD');
+  const [images, setImages] = useState({ 0: null, 1: null, 2: null });
+  const [loading, setLoading] = useState(false);
+  const [report, setReport] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const currentTFs = MODES[settings.mode];
+  const allImagesUploaded = images[0] && images[1] && images[2];
+
+  // --- FIREBASE AUTHENTICATION ---
+  useEffect(() => {
+    if (!auth) {
+      setIsCloudSyncing(false);
+      return;
+    }
+
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (error) {
+        console.error("Auth initialization failed:", error);
+        setIsCloudSyncing(false);
+      }
+    };
+
+    initAuth();
+    
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      if (!currentUser) setIsCloudSyncing(false);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  // --- FETCH CLOUD SETTINGS ---
+  useEffect(() => {
+    if (!user || !db) return;
+
+    const settingsRef = doc(db, 'artifacts', appId, 'users', user.uid, 'trading_preferences', 'config');
+
+    const unsubscribe = onSnapshot(settingsRef, 
+      (docSnap) => {
+        if (docSnap.exists()) {
+          setSettings(docSnap.data());
+        }
+        setIsCloudSyncing(false);
+      }, 
+      (error) => {
+        console.error("Error fetching settings from cloud:", error);
+        setIsCloudSyncing(false);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [user]);
+
+  // --- HANDLERS ---
+  const saveSettingsToCloud = async (newSettings) => {
+    setSettings(newSettings);
+    setShowSettings(false);
+
+    if (!user || !db) return;
+
+    try {
+      const settingsRef = doc(db, 'artifacts', appId, 'users', user.uid, 'trading_preferences', 'config');
+      await setDoc(settingsRef, newSettings);
+    } catch (error) {
+      console.error("Failed to save settings to cloud:", error);
+    }
+  };
+
+  const handleImageUpload = (index, e) => {
+    const file = e.target.files[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        setImages(prev => ({ ...prev, [index]: reader.result }));
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const removeImage = (index) => {
+    setImages(prev => ({ ...prev, [index]: null }));
+  };
+
+  // --- GEMINI VISION INTEGRATION ---
+  const analyzeCharts = async () => {
+    if (!pair.trim()) {
+      setErrorMsg("Mohon masukkan nama Pair (ex: BTCUSD, XAUUSD)");
+      return;
+    }
+    if (!allImagesUploaded) {
+      setErrorMsg("Mohon upload ke-3 screenshot sesuai Timeframe.");
+      return;
+    }
+
+    setLoading(true);
+    setErrorMsg('');
+    setReport('');
+
+    try {
+      const apiKey = ""; 
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+
+      const getBase64Data = (dataUrl) => dataUrl.split(',')[1];
+      const mimeType = "image/jpeg";
+
+      const imageParts = [
+        { inlineData: { mimeType, data: getBase64Data(images[0]) } },
+        { inlineData: { mimeType, data: getBase64Data(images[1]) } },
+        { inlineData: { mimeType, data: getBase64Data(images[2]) } }
+      ];
+
+      const today = new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+
+      const promptText = `
+Anda adalah AI Agent Analis Pasar finansial papan atas dunia yang mengkhususkan diri dalam menganalisis pergerakan Cryptocurrency dan Forex (FX).
+Analisis 3 screenshot chart berikut untuk aset ${pair.toUpperCase()}.
+Gambar 1 mewakili Timeframe: ${currentTFs[0]}
+Gambar 2 mewakili Timeframe: ${currentTFs[1]}
+Gambar 3 mewakili Timeframe: ${currentTFs[2]}
+
+PENGATURAN ANALISIS AKAN DIJALANKAN BERDASARKAN PARAMETER BERIKUT:
+- Mode Operasi: ${settings.mode}
+- Profil Risiko: ${settings.analysisType}
+- Kombinasi Metode Analisis: ${settings.methods.join(', ')}
+
+ATURAN DETEKTOR UTAMA (WAJIB DIPATUHI SECARA MATEMATIS & VISUAL):
+1. **Visual Chart Pattern Detector**: Anda harus memindai formasi Swing High/Low, penekanan struktur, serta garis tren secara visual dari gambar yang dikirimkan. JANGAN MENULISKAN PENJELASAN PADA BARIS CHART PATTERN, HANYA NAMA SAJA dari daftar berikut:
+   ${CHART_PATTERNS}
+2. **Potensial Set Up & Probabilitas Skenario (Hukum Volatilitas)**: Evaluasi jarak harga running menuju area pips/poin Entry, SL, dan TP. Berikan nilai persentase peluang potensial setup yang dinamis (harus di atas 55%). Nilai persentase probabilitas skenario untuk TP1, TP2, TP3, dan SL tidak boleh statis atau sama di setiap pindaian! Kalkulasikan berdasarkan volatilitas alami intrinsik dari pair ${pair.toUpperCase()} serta kompresi market saat itu.
+3. **Durasi & Waktu Eksekusi**: Estimasi parameter "Durasi" penahanan posisi dan "Estimasi durasi tereksekusi" harus dihitung secara mandiri/dinamis berdasarkan perbandingan momentum candle dan tipe volatilitas pair bersangkutan (Contoh: Gold/XAUUSD dan Crypto memiliki laju eksekusi pips yang jauh lebih agresif dibandingkan Forex major pair seperti EURUSD).
+
+PENTING: ANDA HARUS MERESPON MENGGUNAKAN SALAH SATU DARI DUA FORMAT BERIKUT SECARA MUTLAK (Pilih salah satu, tanpa kalimat pengantar/penutup tambahan).
+
+--- JIKA KONDISI COCOK UNTUK TRADE (FORMAT 1) ---
+[Pair]  (SHORT 🔴/Long 🟢)
+
+
+🤖 EARLY CALL BY AI AGENT
+📅 Called on: ${today}
+
+📈 Chart Pattern: [HANYA TULIS NAMA JENIS CHART PATTERN DARI DAFTAR TANPA PENJELASAN TAMBAHAN]
+📊 Potensial set up: [Kalkulasi % secara dinamis] - [Tuliskan penjelasan kualitas tinggi di sini, sertakan level harga krusial yang terdeteksi pada sumbu Y chart]
+💰 Entry: [Level harga berdasarkan chart saat itu]
+🛡 SL: [Level harga berdasarkan chart saat itu]
+🎯 TP1: [Level harga berdasarkan chart saat itu]
+⚡️ TP2: [Level harga berdasarkan chart saat itu]
+🔥 TP3: [Level harga berdasarkan chart saat itu]
+🔍 Mode: ${settings.mode}
+
+💬 Alasan: [Alasan singkat terstruktur]
+
+Trend + struktur: [Kondisi trend]
+Candle: [Sebutkan 1 jenis candle dari daftar terlampir berdasarkan konfirmasi visual terbaru]
+
+══════════════════════════
+⏰ Durasi: [Kalkulasi dinamis berdasarkan sifat volatilitas market dan mode yang dipilih]
+🕒 Estimasi durasi tereksekusi: [Kalkulasi dinamis berdasarkan jarak harga dan tren market saat ini]
+══════════════════════════
+Probabilitas Skenario:
+TP1: [% Dinamis] 
+TP2: [% Dinamis] 
+TP3: [% Dinamis] 
+SL: [% Dinamis]
+
+══════════════════════════
+📊 Market Condition: [Tuliskan Uptrend/Sideways/Downtrend saja tanpa alasan]
+📊 Metode Analisa: ${settings.methods.join(', ')}
+📊 Fake Signal: [Analisis kerawanan]
+📊 Area Seller: [Level harga area pasokan]
+📊 Area Buyer: [Level harga area permintaan]
+📊 Smart Money Concept: [Kondisi struktural]
+📊 Lokasi Bandar: [Aktivitas akumulasi/distribusi volume besar]
+📊 Trap: [Liquidity engineering]
+
+📊 Sideways Filter:
+- Jenis sideways: [Isi]
+- Range: [Isi]
+- Posisi harga: [Isi]
+- Validasi sweep: [Isi]
+- Risiko fake signal: [Isi]
+- Keputusan: [Isi]
+
+📊 Sideways Range Specialist:
+- Range utama: [Isi]
+- Posisi harga: [Isi]
+- Setup terbaik: [Isi]
+- Validitas: [Isi]
+- Fake signal protection: [Isi]
+- Catatan risiko: [Isi]
+
+📊 Fake Signal Protection:
+- Area rawan trap: [Isi]
+- Syarat entry valid: [Isi]
+- Syarat batal: [Isi]
+- Jangan entry jika: [Isi]
+
+📊 Validitas Entry: [Tinggi/Sedang/Rendah]
+
+📊 Scenario Chart:
+1. [Langkah logis peta pergerakan harga 1]
+2. [Langkah logis peta pergerakan harga 2]
+3. [Langkah logis peta pergerakan harga 3]
+4. [Langkah logis peta pergerakan harga 4]
+5. [Langkah logis peta pergerakan harga 5]
+6. [Langkah logis peta pergerakan harga 6]
+7. [Langkah logis peta pergerakan harga 7]
+8. [Langkah logis peta pergerakan harga 8]
+9. [Langkah logis peta pergerakan harga 9]
+10. [Langkah logis peta pergerakan harga 10]
+
+
+--- JIKA KONDISI TIDAK MEMUNGKINKAN / BERBAHAYA (FORMAT 2) ---
+FORMAT LAPORAN PAIR NO TRADE ATAU WAIT
+
+🚫 PAIR NO TRADE - [PAIR]
+
+📌 Alasan utama: [Alasan utama pembatalan setup]
+
+📊 Risiko:
+- Market anomali: [Isi]
+- Trend: [Isi]
+- Struktur: [Isi]
+- Volume: [Isi]
+- Likuiditas: [Isi]
+- Spread: [Isi]
+- Volatilitas: [Isi]
+- Funding Rate: [Isi/Abaikan jika forex]
+- Open Interest: [Isi]
+- Long/Short Ratio: [Isi]
+- Liquidation Risk: [Isi]
+- Fake breakout: [Isi]
+- Stop hunt: [Isi]
+- Potensi reversal: [Isi]
+
+📉 Potensi Kerugian: [Deskripsi ancaman drawdown]
+
+📈 Peluang Kecil Jika Tetap Spekulasi:
+- Entry: [Harga]
+- SL: [Harga]
+- TP: [Harga]
+- Durasi: [Waktu]
+- Syarat valid: [Kriteria]
+- Risiko: [Tingkat bahaya]
+
+🎯 Keputusan:
+[NO TRADE / WAIT / Spec Setup Risiko Tinggi / Tunggu Pullback / Tunggu Breakout]
+
+*CATATAN JIKA NO TRADE: Jangan berikan alternatif pasar yang tidak likuid, spread besar, orderbook tipis, funding ekstrem, atau wick brutal.*
+      `;
+
+      const payload = {
+        contents: [{ role: "user", parts: [{ text: promptText }, ...imageParts] }],
+        generationConfig: { temperature: 0.3 }
+      };
+
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (!response.ok) throw new Error('API Request Failed');
+      
+      const data = await response.json();
+      const textResult = data.candidates?.[0]?.content?.parts?.[0]?.text || "Gagal memproses data visual chart.";
+      setReport(textResult);
+
+    } catch (err) {
+      console.error(err);
+      setErrorMsg("Gagal melakukan verifikasi Multi-Timeframe. Pastikan koneksi aman.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // --- SETTINGS DIALOG (LOGIKA CLOUD) ---
+  const SettingsPanel = () => {
+    const [draftSettings, setDraftSettings] = useState(settings);
+
+    const toggleDraftMethod = (method) => {
+      setDraftSettings(prev => {
+        const methods = prev.methods.includes(method)
+          ? prev.methods.filter(m => m !== method)
+          : [...prev.methods, method];
+        return { ...prev, methods };
+      });
+    };
+
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+        <div className="bg-slate-900 border border-amber-500/30 rounded-2xl w-full max-w-md max-h-[90vh] overflow-y-auto shadow-2xl shadow-amber-900/30">
+          <div className="sticky top-0 bg-slate-900/95 p-4 border-b border-white/10 flex justify-between items-center z-10">
+            <div>
+              <h2 className="text-xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-amber-200 to-amber-500 flex items-center gap-2">
+                <Settings className="w-5 h-5 text-amber-400" />
+                Sistem Konfigurasi
+              </h2>
+              {user && <p className="text-[10px] text-emerald-400 flex items-center gap-1 mt-1"><CloudCog className="w-3 h-3" /> Sinkronisasi cloud aktif</p>}
+            </div>
+            <button onClick={() => setShowSettings(false)} className="p-1 rounded-full bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition-colors">
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          
+          <div className="p-6 space-y-6">
+            {/* MODE */}
+            <div>
+              <label className="text-xs font-semibold tracking-wider text-slate-400 uppercase mb-3 block">Mode Analisis</label>
+              <div className="grid grid-cols-3 gap-2">
+                {Object.keys(MODES).map(mode => (
+                  <button
+                    key={mode}
+                    onClick={() => setDraftSettings({...draftSettings, mode})}
+                    className={`py-2 px-1 text-sm rounded-lg border transition-all ${
+                      draftSettings.mode === mode 
+                      ? 'bg-amber-500/20 border-amber-500/50 text-amber-300 font-medium shadow-md shadow-amber-900/20' 
+                      : 'bg-slate-800 border-white/5 text-slate-400 hover:bg-slate-700'
+                    }`}
+                  >
+                    {mode}
+                    <span className="block text-[10px] opacity-60 mt-1">{MODES[mode].join(', ')}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* RISK TYPE */}
+            <div>
+              <label className="text-xs font-semibold tracking-wider text-slate-400 uppercase mb-3 block">Tipe Analisis</label>
+              <div className="grid grid-cols-3 gap-2">
+                {ANALYSIS_TYPES.map(type => (
+                  <button
+                    key={type}
+                    onClick={() => setDraftSettings({...draftSettings, analysisType: type})}
+                    className={`py-2 px-1 text-sm rounded-lg border transition-all ${
+                      draftSettings.analysisType === type 
+                      ? 'bg-red-500/20 border-red-500/50 text-red-400 font-medium' 
+                      : 'bg-slate-800 border-white/5 text-slate-400 hover:bg-slate-700'
+                    }`}
+                  >
+                    {type}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* METHODS */}
+            <div>
+              <label className="text-xs font-semibold tracking-wider text-slate-400 uppercase mb-3 block">Metodologi Konfirmasi</label>
+              <div className="flex flex-wrap gap-2">
+                {ANALYSIS_METHODS.map(method => {
+                  const isActive = draftSettings.methods.includes(method);
+                  return (
+                    <button
+                      key={method}
+                      onClick={() => toggleDraftMethod(method)}
+                      className={`py-1.5 px-3 text-xs rounded-full border transition-all flex items-center gap-1.5 ${
+                        isActive 
+                        ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300' 
+                        : 'bg-slate-800 border-white/5 text-slate-400 hover:bg-slate-700'
+                      }`}
+                    >
+                      {isActive && <CheckCircle2 className="w-3 h-3" />}
+                      {method}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="p-4 border-t border-white/10">
+            <button 
+              onClick={() => {
+                if(draftSettings.mode !== settings.mode) {
+                   setImages({0:null, 1:null, 2:null});
+                }
+                saveSettingsToCloud(draftSettings);
+              }}
+              className="w-full py-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-900 font-black rounded-xl shadow-lg transition-all shadow-amber-900/20"
+            >
+              Simpan Konfigurasi Permanen
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  if (isCloudSyncing) {
+    return (
+      <div className="min-h-screen bg-[#070913] flex flex-col items-center justify-center text-amber-500">
+         <Loader2 className="w-10 h-10 animate-spin mb-4" />
+         <p className="text-xs font-semibold tracking-widest uppercase text-slate-400">Sinkronisasi Parameter Cloud...</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#060814] text-slate-200 font-sans selection:bg-amber-500/30 antialiased">
+      {/* Background Glows */}
+      <div className="fixed inset-0 pointer-events-none overflow-hidden">
+        <div className="absolute top-[-10%] left-[-15%] w-[50%] h-[50%] bg-amber-500/5 blur-[140px] rounded-full"></div>
+        <div className="absolute bottom-[-10%] right-[-15%] w-[50%] h-[50%] bg-cyan-500/5 blur-[140px] rounded-full"></div>
+      </div>
+
+      <div className="max-w-2xl mx-auto p-4 sm:p-6 relative z-10">
+        
+        {/* HEADER */}
+        <header className="flex justify-between items-center mb-8 bg-slate-900/60 p-4 rounded-2xl border border-white/5 backdrop-blur-md shadow-xl shadow-black/40">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-400 via-orange-500 to-red-600 flex items-center justify-center shadow-lg shadow-amber-900/40">
+              <BarChart3 className="text-slate-950 w-5 h-5 stroke-[2.5]" />
+            </div>
+            <div>
+              <h1 className="text-xl font-black tracking-tight text-white leading-none">ALPHA<span className="text-transparent bg-clip-text bg-gradient-to-r from-amber-400 to-amber-200">INTEL</span></h1>
+              <span className="text-[9px] text-amber-500/80 font-bold tracking-widest uppercase">Crypto & FX Quant Agent</span>
+            </div>
+          </div>
+          <button 
+            onClick={() => setShowSettings(true)}
+            className="p-2.5 rounded-xl bg-slate-800 border border-white/10 hover:border-amber-500/50 hover:bg-slate-700 transition-all group relative"
+          >
+            <Settings className="w-4 h-4 text-slate-400 group-hover:text-amber-400 transition-colors" />
+            {user && <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-emerald-500 rounded-full border border-slate-900"></span>}
+          </button>
+        </header>
+
+        {showSettings && <SettingsPanel />}
+
+        {/* INPUT FIELDS */}
+        <div className="space-y-6">
+          <div className="bg-slate-900/40 p-5 rounded-2xl border border-white/5 backdrop-blur-md shadow-lg">
+            <label className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2.5 flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-cyan-400" />
+              Instrumen Pasar / Pair Trading
+            </label>
+            <input 
+              type="text" 
+              value={pair}
+              onChange={(e) => setPair(e.target.value.toUpperCase())}
+              placeholder="e.g. XAUUSD, BTCUSD, EURUSD"
+              className="w-full bg-[#0d1024] border border-white/10 rounded-xl px-4 py-3.5 text-lg font-black text-white placeholder-slate-600 focus:outline-none focus:border-amber-500/50 focus:ring-1 focus:ring-amber-500/50 transition-all uppercase tracking-widest"
+            />
+          </div>
+
+          {/* SCREENSHOT VALIDATOR */}
+          <div className="bg-slate-900/40 p-5 rounded-2xl border border-white/5 backdrop-blur-md shadow-lg">
+            <div className="flex justify-between items-end mb-4">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
+                  <ImageIcon className="w-4 h-4 text-amber-400" />
+                  Multi-Timeframe Screenshots
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-1">Sistem mendeteksi struktur mode <strong className="text-amber-400">{settings.mode}</strong>. Unggah ke-3 file.</p>
+              </div>
+              <div className="text-[10px] font-bold px-2 py-1 bg-slate-900 rounded border border-white/5 text-amber-400">
+                {settings.mode} Structure
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="relative aspect-square">
+                  {images[i] ? (
+                    <div className="w-full h-full rounded-xl overflow-hidden border border-amber-500/30 group relative">
+                      <img src={images[i]} alt={`TF ${currentTFs[i]}`} className="w-full h-full object-cover" />
+                      <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center backdrop-blur-xs">
+                        <button 
+                          onClick={() => removeImage(i)}
+                          className="p-1.5 bg-red-500 text-white rounded-full hover:bg-red-600 transition-colors shadow-lg"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 bg-black/80 backdrop-blur-md text-[9px] font-black rounded text-amber-400 border border-amber-500/20">
+                        {currentTFs[i]}
+                      </div>
+                    </div>
+                  ) : (
+                    <label className="w-full h-full rounded-xl border border-dashed border-slate-800 hover:border-amber-500/40 bg-[#0c0e21]/40 hover:bg-[#0c0e21]/90 transition-all flex flex-col items-center justify-center cursor-pointer group">
+                      <input type="file" accept="image/*" className="hidden" onChange={(e) => handleImageUpload(i, e)} />
+                      <Upload className="w-5 h-5 text-slate-600 group-hover:text-amber-400 mb-1.5 transition-colors" />
+                      <span className="text-[9px] font-bold text-slate-500 group-hover:text-slate-300">Upload</span>
+                      <span className="text-xs font-black text-white mt-0.5">{currentTFs[i]}</span>
+                    </label>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {errorMsg && (
+            <div className="bg-red-500/10 border border-red-500/20 rounded-xl p-4 flex items-start gap-3 text-red-400 text-xs">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <p>{errorMsg}</p>
+            </div>
+          )}
+
+          {/* GENERATE ACTION */}
+          <button
+            onClick={analyzeCharts}
+            disabled={loading || !allImagesUploaded}
+            className={`w-full py-4 rounded-xl font-black text-base flex items-center justify-center gap-2 transition-all shadow-xl uppercase tracking-wider ${
+              loading 
+                ? 'bg-slate-800 text-slate-500 cursor-not-allowed border border-white/5' 
+                : !allImagesUploaded
+                  ? 'bg-slate-900/60 text-slate-600 cursor-not-allowed border border-white/5'
+                  : 'bg-gradient-to-r from-amber-500 via-orange-500 to-red-600 text-slate-950 hover:brightness-110 shadow-amber-900/10'
+            }`}
+          >
+            {loading ? (
+              <>
+                <div className="w-4 h-4 border-2 border-slate-500 border-t-transparent rounded-full animate-spin"></div>
+                Memproses Komputasi Visual...
+              </>
+            ) : (
+              <>
+                <Play className="w-4 h-4 fill-current" />
+                Jalankan Analisis Intelijen
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* OUTPUT REPORT */}
+        {report && (
+          <div className="mt-8 animate-in slide-in-from-bottom-4 duration-500">
+            <div className="flex items-center gap-2 mb-3">
+              <ShieldAlert className="w-4 h-4 text-amber-400" />
+              <h2 className="text-xs font-black uppercase tracking-widest text-slate-400">Arsip Laporan Hasil Analisis</h2>
+            </div>
+            
+            <div className="bg-[#0b0e21] border border-slate-800 rounded-2xl p-5 sm:p-6 shadow-2xl relative overflow-hidden">
+              <div className="absolute top-0 left-0 w-1 h-full bg-gradient-to-b from-amber-400 via-orange-500 to-red-500"></div>
+              <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-slate-300">
+                {report.split('\n').map((line, idx) => {
+                  let className = "";
+                  
+                  if (line.includes('🟢') || line.includes('Long')) className = "text-emerald-400 font-bold text-sm";
+                  else if (line.includes('🔴') || line.includes('SHORT')) className = "text-red-400 font-bold text-sm";
+                  else if (line.includes('NO TRADE') || line.includes('🚫')) className = "text-red-500 font-bold text-sm";
+                  else if (line.startsWith('🎯') || line.startsWith('💰') || line.startsWith('🛡')) className = "text-amber-400 font-medium";
+                  else if (line.startsWith('📊')) className = "text-cyan-400";
+                  else if (line.includes('════')) className = "text-slate-700";
+
+                  // LOGIKA PARSER FORMAT MARKDOWN KATA PENTING (**Bold** & *Italic*)
+                  const renderFormattedText = (text) => {
+                    const parts = text.split(/(\*\*.*?\*\*|\*.*?\*)/g);
+                    return parts.map((part, i) => {
+                      if (part.startsWith('**') && part.endsWith('**')) {
+                        return <span key={i} className="font-bold text-white bg-white/5 px-1 rounded">{part.slice(2, -2)}</span>;
+                      } else if (part.startsWith('*') && part.endsWith('*')) {
+                        return <span key={i} className="font-semibold text-amber-200">{part.slice(1, -1)}</span>;
+                      }
+                      return part;
+                    });
+                  };
+
+                  return <div key={idx} className={`${className} min-h-[1.25rem]`}>{renderFormattedText(line)}</div>;
+                })}
+              </pre>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+
+```
